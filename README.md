@@ -1,4 +1,4 @@
-# Aland (Dynamic Island untuk Android)
+# Aland 2.0 (Dynamic Island untuk Android)
 
 ## Cara build APK
 - Android Studio: File > Open folder ini, tunggu sync, lalu Build > Build APK(s).
@@ -7,5 +7,6 @@
 
 ## Setelah install
 1. Beri izin "tampil di atas aplikasi lain".
-2. Beri akses notifikasi (musik + notifikasi masuk).
-3. Nyalakan "Aktifkan Island", atur aktivitas di halaman utama.
+2. Beri akses notifikasi (musik, notifikasi, panggilan).
+3. (Opsional) izinkan jawab/tolak panggilan.
+4. Nyalakan "Aktifkan Island".
