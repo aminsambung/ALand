@@ -81,11 +81,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        text("Kartu notifikasi (ala OneUI 10)", 18f, true)
+        check("Tampilkan notifikasi sebagai kartu kaca + balas cepat", "cardNotif", true)
+        seek("Durasi kartu (detik)", "cardSec", 2, 10, 5)
+        check("Blur latar kartu (eksperimental, Android 12+)", "cardBlur", false)
+        button("Tes kartu dengan balas cepat") { testCard(true) }
+        button("Tes kartu kapsul") { testCard(false) }
+
         text("Tampilan", 18f, true)
         seek("Transparansi", "opacity", 20, 100, 100)
         seek("Lebar pill (dp)", "width", 100, 260, 160)
         seek("Jarak dari atas (dp)", "top", 0, 60, 8)
-        check("Efek kaca / blur (eksperimental)", "glass", false)
+        check("Gaya kaca OneUI 10 untuk pill (putih tembus pandang)", "glass", false)
         check("Garis tepi pill", "outline", false)
         check("Selalu tampilkan pill (matikan = muncul hanya saat ada aktivitas)", "alwaysShow", true)
         check("Getar saat dibuka", "haptic", true)
@@ -94,6 +101,19 @@ class MainActivity : AppCompatActivity() {
         check("Jalan otomatis setelah HP menyala", "boot", true)
 
         setContentView(ScrollView(this).apply { addView(col) })
+    }
+
+    private fun testCard(withReply: Boolean) {
+        val cb = IslandBus.onNotif
+        if (cb == null) {
+            Toast.makeText(this, "Nyalakan Island dulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val d = if (withReply)
+            NotifData("t1", packageName, "Aland", "Mom", "Call me when you land ❤️", demo = true)
+        else
+            NotifData("t2", packageName, "Aland", "Dentist appointment", "Tomorrow at 10:30 AM · Dr. Lee")
+        cb(d)
     }
 
     private fun hasLocation() =

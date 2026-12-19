@@ -81,6 +81,8 @@ class IslandService : Service() {
     private lateinit var artistTv: TextView
     private lateinit var infoTv: TextView
     private lateinit var playBtn: ImageButton
+    private val ctrlBtns = ArrayList<ImageButton>()
+    private lateinit var card: NotifCard
 
     private val handler = Handler(Looper.getMainLooper())
     private var anim: ValueAnimator? = null
@@ -138,6 +140,7 @@ class IslandService : Service() {
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        card = NotifCard(this, wm, handler)
         startAsForeground()
         buildViews()
         val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -158,6 +161,9 @@ class IslandService : Service() {
             attached = true
         } catch (e: Exception) { stopSelf(); return }
         registerReceiver(batRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        IslandBus.onNotif = { d ->
+            if (pb("showNotif", true) && pb("cardNotif", true) && !isLandscape()) card.show(d)
+        }
         handler.post(tick)
     }
 
@@ -172,6 +178,8 @@ class IslandService : Service() {
     }
 
     override fun onDestroy() {
+        IslandBus.onNotif = null
+        if (::card.isInitialized) card.destroy()
         handler.removeCallbacksAndMessages(null)
         fpsRunning = false
         anim?.cancel()
@@ -244,6 +252,7 @@ class IslandService : Service() {
         }
         val next = btn(android.R.drawable.ic_media_next) { controller?.transportControls?.skipToNext() }
         for (b in listOf(prev, playBtn, next)) row.addView(b, LinearLayout.LayoutParams(dp(56), dp(48)))
+        ctrlBtns.addAll(listOf(prev, playBtn, next))
         val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
         val match = LinearLayout.LayoutParams.MATCH_PARENT
         panel.addView(titleTv, LinearLayout.LayoutParams(match, wrap))
@@ -260,25 +269,40 @@ class IslandService : Service() {
         }
     }
 
+    private fun isGlass() = pb("glass", false)
+
+    /** Di mode kaca (latar putih) warna teks disesuaikan agar terbaca. */
+    private fun tc(c: Int): Int {
+        if (!isGlass()) return c
+        return when (c) {
+            Color.WHITE -> 0xFF1C1C1E.toInt()
+            GREEN -> 0xFF1E8E3E.toInt()
+            BLUE -> 0xFF0A60C8.toInt()
+            ORANGE -> 0xFFB35C00.toInt()
+            else -> c
+        }
+    }
+
     private fun isLandscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     private fun applyPrefs() {
-        val glass = pb("glass", false)
-        val color = if (glass) 0xFF1C1C1E.toInt() else Color.BLACK
-        val a = Prefs.int(this, "opacity", 100) * 255 / 100
-        val alpha = if (glass) a * 70 / 100 else a
-        bg.setColor(color); bgBubble.setColor(color)
-        bg.alpha = alpha; bgBubble.alpha = alpha
-        if (pb("outline", false)) {
-            bg.setStroke(dp(1), 0x66FFFFFF); bgBubble.setStroke(dp(1), 0x66FFFFFF)
-        } else {
-            bg.setStroke(0, 0); bgBubble.setStroke(0, 0)
+        val glass = isGlass()
+        val alpha = Prefs.int(this, "opacity", 100) * 255 / 100
+        for (d in listOf(bg, bgBubble)) {
+            if (glass) {
+                d.orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                d.colors = intArrayOf(0xCCFFFFFF.toInt(), 0x99FFFFFF.toInt())
+                d.setStroke(dp(2), 0xE6FFFFFF.toInt())
+            } else {
+                d.setColor(Color.BLACK)
+                if (pb("outline", false)) d.setStroke(dp(1), 0x66FFFFFF) else d.setStroke(0, 0)
+            }
+            d.alpha = alpha
         }
-        for (p in listOf(lp, lp2)) {
-            if (glass) p.flags = p.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            else p.flags = p.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
-            if (Build.VERSION.SDK_INT >= 31) p.blurBehindRadius = if (glass) dp(24) else 0
-        }
+        val titleC = if (glass) 0xFF1C1C1E.toInt() else Color.WHITE
+        val subC = if (glass) 0xFF5C5C61.toInt() else 0xFFB0B0B0.toInt()
+        titleTv.setTextColor(titleC); artistTv.setTextColor(subC); infoTv.setTextColor(subC)
+        for (b in ctrlBtns) b.setColorFilter(titleC)
         lp.y = dp(Prefs.int(this, "top", 8))
         lp2.y = lp.y
         if (!expanded) lp.width = dp(Prefs.int(this, "width", 160))
@@ -381,7 +405,7 @@ class IslandService : Service() {
     private fun buildActs(prio: MutableList<Act>): List<Act> {
         val nowMs = System.currentTimeMillis()
         val nTitle = IslandBus.title
-        if (pb("showNotif", true) && nTitle != null && nowMs - IslandBus.time < 5000) {
+        if (pb("showNotif", true) && !pb("cardNotif", true) && nTitle != null && nowMs - IslandBus.time < 5000) {
             prio += Act("🔔 ${IslandBus.app}", nTitle, Color.WHITE, "🔔")
         }
         if (playing && curTitle != null) {
@@ -428,8 +452,8 @@ class IslandService : Service() {
         val prio = ArrayList<Act>()
         val acts = buildActs(prio)
         val p = acts[0]
-        leftTv.text = p.left; leftTv.setTextColor(p.leftColor)
-        rightTv.text = p.right; rightTv.setTextColor(p.rightColor)
+        leftTv.text = p.left; leftTv.setTextColor(tc(p.leftColor))
+        rightTv.text = p.right; rightTv.setTextColor(tc(p.rightColor))
 
         val show = !isLandscape() && (pb("alwaysShow", true) || prio.isNotEmpty() || expanded)
         root.visibility = if (show) View.VISIBLE else View.GONE
@@ -438,7 +462,7 @@ class IslandService : Service() {
         val wantBubble = show && !expanded && anim?.isRunning != true && pb("dual", true) && sec != null
         if (wantBubble && sec != null) {
             bubble.text = sec.bubble
-            bubble.setTextColor(sec.bubbleColor)
+            bubble.setTextColor(tc(sec.bubbleColor))
             lp2.x = lp.width / 2 + dp(24)
             bubble.visibility = View.VISIBLE
             try { wm.updateViewLayout(bubble, lp2) } catch (_: Exception) {}
