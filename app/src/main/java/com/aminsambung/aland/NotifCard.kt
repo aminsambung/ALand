@@ -142,7 +142,7 @@ class NotifCard(
         texts.addView(tv(15f, dark).apply { text = sb; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         if (d.text.isNotBlank()) {
             texts.addView(tv(14f, dark).apply {
-                text = d.text; maxLines = if (hasReply) 2 else 1; ellipsize = TextUtils.TruncateAt.END
+                text = d.text; maxLines = if (hasReply) Prefs.int(ctx, "cardLines", 2) else 1; ellipsize = TextUtils.TruncateAt.END
             })
         }
         header.addView(texts, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(12) })

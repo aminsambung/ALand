@@ -21,15 +21,40 @@ class NotifData(
     val demo: Boolean = false
 )
 
+/** Panggilan telepon (dari notifikasi aplikasi telepon). */
+class CallInfo(
+    val key: String,
+    val name: String,
+    val incoming: Boolean,
+    val answer: PendingIntent?,
+    val decline: PendingIntent?
+)
+
 object IslandBus {
     @Volatile var app: String = ""
     @Volatile var title: String? = null
     @Volatile var time: Long = 0L
+    @Volatile var call: CallInfo? = null
+    @Volatile var paidAmount: String? = null
+    @Volatile var paidTime: Long = 0L
     /** Diisi oleh IslandService; dipanggil di main thread. */
     @Volatile var onNotif: ((NotifData) -> Unit)? = null
+    @Volatile var onCall: ((CallInfo?) -> Unit)? = null
 }
 
-/** Dibutuhkan untuk sesi media aktif dan untuk notifikasi masuk di island. */
+private val walletPkgs = setOf(
+    "com.google.android.apps.walletnfcrel",
+    "com.samsung.android.spay",
+    "com.google.android.apps.nbu.paisa.user",
+    "com.paypal.android.p2pmobile"
+)
+
+private val amountRe = Regex(
+    "(?:[\$€£¥₹]|Rp\\.?\\s?|IDR\\s?|USD\\s?|EUR\\s?)\\d[\\d.,]*|\\d[\\d.,]*\\s?(?:USD|EUR|IDR)",
+    RegexOption.IGNORE_CASE
+)
+
+/** Dibutuhkan untuk sesi media aktif, notifikasi masuk, panggilan, dan notifikasi pembayaran. */
 class NotifListener : NotificationListenerService() {
     private val main = Handler(Looper.getMainLooper())
     private var lastKey = ""
@@ -39,6 +64,10 @@ class NotifListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
         val n = sbn.notification ?: return
+
+        if (n.category == Notification.CATEGORY_CALL) { handleCall(sbn, n); return }
+        if (sbn.packageName in walletPkgs && handlePaid(n)) return
+
         if (sbn.isOngoing) return
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if (n.category == Notification.CATEGORY_TRANSPORT) return
@@ -46,8 +75,9 @@ class NotifListener : NotificationListenerService() {
         if (title.isNullOrBlank()) return
         val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
 
+        // Tidak ada banner ganda: abaikan update notifikasi yang sama dalam 8 detik.
         val now = System.currentTimeMillis()
-        if (sbn.key == lastKey && text == lastText && now - lastAt < 3000) return
+        if (sbn.key == lastKey && text == lastText && now - lastAt < 8000) return
         lastKey = sbn.key; lastText = text; lastAt = now
 
         val label = try {
@@ -61,5 +91,34 @@ class NotifListener : NotificationListenerService() {
         val icon = try { n.getLargeIcon()?.loadDrawable(this) } catch (e: Exception) { null }
         val d = NotifData(sbn.key, sbn.packageName, label, title, text, n.contentIntent, reply, icon)
         main.post { IslandBus.onNotif?.invoke(d) }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        val c = IslandBus.call
+        if (c != null && c.key == sbn.key) {
+            IslandBus.call = null
+            main.post { IslandBus.onCall?.invoke(null) }
+        }
+    }
+
+    private fun handleCall(sbn: StatusBarNotification, n: Notification) {
+        val name = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            ?.takeIf { it.isNotBlank() } ?: "Telepon"
+        val acts: Array<Notification.Action> = n.actions ?: emptyArray()
+        val callType = n.extras.getInt("android.callType", 0)
+        val incoming = if (callType != 0) callType == 1 else (acts.size >= 2 && !sbn.isOngoing)
+        // CallStyle: aksi pertama = tolak, terakhir = jawab (tidak bergantung bahasa)
+        val info = CallInfo(sbn.key, name, incoming, acts.lastOrNull()?.actionIntent, acts.firstOrNull()?.actionIntent)
+        IslandBus.call = info
+        main.post { IslandBus.onCall?.invoke(info) }
+    }
+
+    private fun handlePaid(n: Notification): Boolean {
+        val t = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+        val x = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        val m = amountRe.find("$t $x") ?: return false
+        IslandBus.paidAmount = m.value.trim()
+        IslandBus.paidTime = System.currentTimeMillis()
+        return true
     }
 }

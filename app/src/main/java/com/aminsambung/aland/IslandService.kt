@@ -3,6 +3,7 @@ package com.aminsambung.aland
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,10 +16,16 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.LocationManager
 import android.media.MediaMetadata
@@ -32,41 +39,66 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.MediaStore
+import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Choreographer
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 private const val GREEN = 0xFF30D158.toInt()
 private const val BLUE = 0xFF64D2FF.toInt()
 private const val ORANGE = 0xFFFF9F0A.toInt()
+private const val PURPLE = 0xFF9D8CFF.toInt()
+private const val PINK = 0xFFFF375F.toInt()
+private const val DARK = 0xFF1C1C1E.toInt()
 
-/** Satu "aktivitas" yang bisa tampil di pill utama (left/right) dan di bubble kedua (bubble). */
+private const val PG_MUSIC = 0
+private const val PG_TOOLS = 1
+private const val PG_TIMER = 2
+private const val PG_SLEEP = 3
+
+/** Satu "aktivitas" untuk pill utama (left/right) dan bubble kedua (bubble). */
 private class Act(
+    val tag: String,
     val left: String,
     val right: String,
     val rightColor: Int = Color.WHITE,
     val bubble: String = right,
     val bubbleColor: Int = Color.WHITE,
-    val leftColor: Int = Color.WHITE
+    val leftColor: Int = Color.WHITE,
+    val eq: Boolean = false,
+    val cover: Boolean = false
 )
 
 class IslandService : Service() {
 
+    // ---------- views ----------
     private lateinit var wm: WindowManager
     private lateinit var lp: WindowManager.LayoutParams
     private lateinit var lp2: WindowManager.LayoutParams
@@ -74,21 +106,60 @@ class IslandService : Service() {
     private lateinit var bg: GradientDrawable
     private lateinit var bubble: TextView
     private lateinit var bgBubble: GradientDrawable
+    private lateinit var pillRow: LinearLayout
+    private lateinit var pillIcon: ImageView
+    private lateinit var pillEq: EqView
     private lateinit var leftTv: TextView
     private lateinit var rightTv: TextView
-    private lateinit var panel: LinearLayout
+    private lateinit var panel: FrameLayout
+    private lateinit var dotsTv: TextView
+    private val pageViews = HashMap<Int, View>()
+    private val mainTexts = ArrayList<TextView>()
+    private val subTexts = ArrayList<TextView>()
+    private val fills = ArrayList<GradientDrawable>()
+    private val ctrlBtns = ArrayList<ImageButton>()
+
+    // halaman musik
+    private lateinit var coverIv: ImageView
     private lateinit var titleTv: TextView
     private lateinit var artistTv: TextView
-    private lateinit var infoTv: TextView
+    private lateinit var mEq: EqView
+    private lateinit var curTv: TextView
+    private lateinit var remTv: TextView
+    private lateinit var seek: SeekView
+    private lateinit var banTv: TextView
+    private lateinit var likeTv: TextView
     private lateinit var playBtn: ImageButton
-    private val ctrlBtns = ArrayList<ImageButton>()
-    private lateinit var card: NotifCard
+    // halaman tombol
+    private lateinit var timeTv: TextView
+    private lateinit var dateTv: TextView
+    private lateinit var alarmTv: TextView
+    private lateinit var batTv: TextView
+    private lateinit var minTv: TextView
+    private lateinit var torchTv: TextView
+    // halaman timer
+    private lateinit var tmLabel: TextView
+    private lateinit var tmBig: TextView
+    private lateinit var tmPlay: TextView
+    // halaman tidur
+    private lateinit var sleepView: SleepView
+    private lateinit var wakeTv: TextView
+    private lateinit var wakeTime: TextView
+    private lateinit var sleepTv: TextView
 
+    private lateinit var card: NotifCard
+    private lateinit var callCard: CallCard
+    private lateinit var gd: GestureDetector
+
+    // ---------- state ----------
     private val handler = Handler(Looper.getMainLooper())
     private var anim: ValueAnimator? = null
     private var expanded = false
     private var attached = false
+    private var hidden = false
     private var ticks = 0
+    private var currentPage = PG_TOOLS
+    private var lastTopTag: String? = null
 
     private var battery = 0
     private var charging = false
@@ -99,8 +170,12 @@ class IslandService : Service() {
     private var playing = false
     private var curTitle: String? = null
     private var curArtist: String? = null
+    private var curCover: Bitmap? = null
+    private var shownCover: Bitmap? = null
+    private var curDuration = 0L
+    private var trackKey = ""
+    private var liked = false
 
-    // FPS
     private var fpsRunning = false
     private var frames = 0
     private var fps = 0
@@ -111,16 +186,44 @@ class IslandService : Service() {
         }
     }
 
-    // Cuaca
     private var wTemp: Int? = null
     private var wIcon = ""
     private var wDesc = ""
     private var wCity = ""
     private var lastWeather = 0L
 
+    private var nextAlarm: Long? = null
+
+    // stopwatch & timer
+    private var swRunning = false
+    private var swBase = 0L
+    private var swAccum = 0L
+    private var tmRunning = false
+    private var tmEnd = 0L
+    private var tmLeft = 0L
+    private var timerMode = false
+    private var timerPinned = false
+    private var timerDoneAt = 0L
+    private var torchOn = false
+
+    // panggilan
+    private var callInfo: CallInfo? = null
+    private var callHidden = false
+
+    private val fmtTime = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val fmtDate = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault())
+
     private val collapseRun = Runnable { setExpanded(false) }
     private val tick = object : Runnable {
-        override fun run() { update(); handler.postDelayed(this, 1000) }
+        override fun run() { update(); handler.postDelayed(this, if (hidden) 5000L else 1000L) }
+    }
+    private val fastTick = object : Runnable {
+        override fun run() {
+            if (!expanded) return
+            refreshPanel()
+            val fast = currentPage == PG_TIMER && (swRunning || tmRunning)
+            handler.postDelayed(this, if (fast) 50L else 400L)
+        }
     }
     private val batRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -134,13 +237,21 @@ class IslandService : Service() {
     }
 
     private fun pb(k: String, d: Boolean) = Prefs.bool(this, k, d)
+    private fun pillH() = dp(Prefs.int(this, "pillH", 36))
+    private fun collW() = dp(Prefs.int(this, "width", 160))
+    private fun expW() = minOf(dp(340), resources.displayMetrics.widthPixels - dp(24))
+    private fun pageH(p: Int) = dp(when (p) { PG_MUSIC -> 172; PG_TOOLS -> 246; PG_TIMER -> 100; else -> 122 })
+    private fun expH() = pillH() + dp(4) + pageH(currentPage) + dp(16)
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    // ---------- lifecycle ----------
 
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         card = NotifCard(this, wm, handler)
+        callCard = CallCard(this, wm)
         startAsForeground()
         buildViews()
         val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -162,13 +273,20 @@ class IslandService : Service() {
         } catch (e: Exception) { stopSelf(); return }
         registerReceiver(batRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         IslandBus.onNotif = { d ->
-            if (pb("showNotif", true) && pb("cardNotif", true) && !isLandscape()) card.show(d)
+            if (pb("showNotif", true) && pb("cardNotif", true) && !isLandscape() && inSchedule()) card.show(d)
         }
+        IslandBus.onCall = { info -> handleCall(info) }
+        IslandBus.call?.let { handleCall(it) }
         handler.post(tick)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (attached) { lastWeather = 0L; applyPrefs(); update() }
+        if (attached) {
+            lastWeather = 0L
+            applyPrefs()
+            update()
+            if (intent?.action == "egg") showEgg()
+        }
         return START_STICKY
     }
 
@@ -179,7 +297,9 @@ class IslandService : Service() {
 
     override fun onDestroy() {
         IslandBus.onNotif = null
+        IslandBus.onCall = null
         if (::card.isInitialized) card.destroy()
+        if (::callCard.isInitialized) callCard.destroy()
         handler.removeCallbacksAndMessages(null)
         fpsRunning = false
         anim?.cancel()
@@ -204,88 +324,361 @@ class IslandService : Service() {
         } else startForeground(1, n)
     }
 
-    private fun tv(sizeSp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
-        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+    // ---------- view builders ----------
+
+    private fun tvBase(sp: Float, color: Int, bold: Boolean) = TextView(this).apply {
+        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
+    private fun tvMain(sp: Float, bold: Boolean = false): TextView =
+        tvBase(sp, Color.WHITE, bold).also { mainTexts += it }
+
+    private fun tvSub(sp: Float): TextView =
+        tvBase(sp, 0xFFB0B0B0.toInt(), false).also { subTexts += it }
+
+    private fun fillBg(r: Int): GradientDrawable {
+        val d = GradientDrawable()
+        d.setColor(0x26FFFFFF)
+        d.cornerRadius = dp(r).toFloat()
+        fills += d
+        return d
+    }
+
+    private fun circleBg(color: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+
+    private fun roundOutline(r: Int) = object : ViewOutlineProvider() {
+        override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, r.toFloat()) }
+    }
+
+    private val ovalOutline = object : ViewOutlineProvider() {
+        override fun getOutline(v: View, o: Outline) { o.setOval(0, 0, v.width, v.height) }
+    }
+
+    private fun ctrlBtn(icon: Int, onClick: () -> Unit): ImageButton {
+        val b = ImageButton(this)
+        b.setImageResource(icon)
+        b.setColorFilter(Color.WHITE)
+        b.setBackgroundColor(Color.TRANSPARENT)
+        b.setOnClickListener { onClick(); touchExpand() }
+        ctrlBtns += b
+        return b
+    }
+
+    private fun toolBtn(label: String, onClick: () -> Unit): TextView {
+        val t = tvMain(13f, true)
+        t.text = label
+        t.gravity = Gravity.CENTER
+        t.background = fillBg(20)
+        t.setOnClickListener { onClick(); touchExpand() }
+        return t
+    }
+
     private fun buildViews() {
+        val match = LinearLayout.LayoutParams.MATCH_PARENT
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+
         root = FrameLayout(this)
         bg = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(18).toFloat() }
         root.background = bg
-        root.setOnClickListener { setExpanded(!expanded) }
 
-        val pill = LinearLayout(this).apply {
+        // --- pill ---
+        pillRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(14), 0)
         }
-        leftTv = tv(12f, Color.WHITE, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        rightTv = tv(12f, Color.WHITE, true).apply { maxLines = 1; gravity = Gravity.END }
-        pill.addView(leftTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        pill.addView(rightTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        root.addView(pill, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(36)))
-
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(4), dp(18), dp(12))
+        pillIcon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = ovalOutline; clipToOutline = true
             visibility = View.GONE
         }
-        titleTv = tv(16f, Color.WHITE, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        artistTv = tv(13f, 0xFFB0B0B0.toInt()).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-        infoTv = tv(12f, 0xFF9A9A9A.toInt()).apply { maxLines = 2; gravity = Gravity.CENTER }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        fun btn(icon: Int, onClick: () -> Unit) = ImageButton(this).apply {
-            setImageResource(icon); setColorFilter(Color.WHITE)
-            setBackgroundColor(Color.TRANSPARENT)
-            setOnClickListener {
-                onClick()
-                handler.removeCallbacks(collapseRun); handler.postDelayed(collapseRun, 6000)
-            }
-        }
-        val prev = btn(android.R.drawable.ic_media_previous) { controller?.transportControls?.skipToPrevious() }
-        playBtn = btn(android.R.drawable.ic_media_play) {
-            val c = controller
-            if (c?.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
-            else c?.transportControls?.play()
-        }
-        val next = btn(android.R.drawable.ic_media_next) { controller?.transportControls?.skipToNext() }
-        for (b in listOf(prev, playBtn, next)) row.addView(b, LinearLayout.LayoutParams(dp(56), dp(48)))
-        ctrlBtns.addAll(listOf(prev, playBtn, next))
-        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
-        val match = LinearLayout.LayoutParams.MATCH_PARENT
-        panel.addView(titleTv, LinearLayout.LayoutParams(match, wrap))
-        panel.addView(artistTv, LinearLayout.LayoutParams(match, wrap))
-        panel.addView(row, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(6) })
-        panel.addView(infoTv, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(4) })
-        root.addView(panel, FrameLayout.LayoutParams(match, match).apply { topMargin = dp(40) })
+        pillRow.addView(pillIcon, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) })
+        leftTv = tvBase(12f, Color.WHITE, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        pillRow.addView(leftTv, LinearLayout.LayoutParams(0, wrap, 1f))
+        pillEq = EqView(this).apply { visibility = View.GONE }
+        pillRow.addView(pillEq, LinearLayout.LayoutParams(dp(22), dp(16)).apply { marginEnd = dp(6) })
+        rightTv = tvBase(12f, Color.WHITE, true).apply { maxLines = 1; gravity = Gravity.END }
+        pillRow.addView(rightTv, LinearLayout.LayoutParams(wrap, wrap))
+        root.addView(pillRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(36)))
 
-        // Bubble kedua (aktivitas ganda)
+        // --- panel dengan halaman ---
+        panel = FrameLayout(this).apply { visibility = View.GONE }
+        pageViews[PG_MUSIC] = buildMusicPage()
+        pageViews[PG_TOOLS] = buildToolsPage()
+        pageViews[PG_TIMER] = buildTimerPage()
+        pageViews[PG_SLEEP] = buildSleepPage()
+        for ((_, v) in pageViews) {
+            v.visibility = View.GONE
+            panel.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        root.addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT).apply {
+            topMargin = dp(40)
+        })
+        dotsTv = tvSub(10f).apply { visibility = View.GONE }
+        root.addView(dotsTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(4) })
+
+        // --- gestur ---
+        gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                val ci = callInfo
+                if (ci != null && ci.incoming && callHidden) {
+                    callHidden = false
+                    callCard.show(ci) { callHidden = true }
+                    return true
+                }
+                if (!expanded) setExpanded(true) else if (e.y < pillH()) setExpanded(false)
+                return true
+            }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (expanded && abs(dx) > abs(dy) && abs(dx) > dp(40)) { pageStep(if (dx < 0) 1 else -1); return true }
+                if (expanded && dy < -dp(30)) { setExpanded(false); return true }
+                if (!expanded && dy > dp(20)) { setExpanded(true); return true }
+                return false
+            }
+        })
+        root.setOnTouchListener { _, ev -> touchExpand(); gd.onTouchEvent(ev) }
+
+        // --- bubble kedua ---
         bgBubble = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.BLACK) }
-        bubble = tv(11f, Color.WHITE, true).apply {
+        bubble = tvBase(11f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER; maxLines = 1; background = bgBubble
             visibility = View.GONE
         }
     }
 
+    private fun buildMusicPage(): View {
+        val match = LinearLayout.LayoutParams.MATCH_PARENT
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(2), dp(18), dp(16))
+        }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        coverIv = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = roundOutline(dp(14)); clipToOutline = true
+            setBackgroundColor(0x33FFFFFF)
+        }
+        top.addView(coverIv, LinearLayout.LayoutParams(dp(54), dp(54)))
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleTv = tvMain(17f, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        artistTv = tvSub(14f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        texts.addView(titleTv)
+        texts.addView(artistTv)
+        top.addView(texts, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
+        mEq = EqView(this)
+        top.addView(mEq, LinearLayout.LayoutParams(dp(28), dp(24)))
+        col.addView(top, LinearLayout.LayoutParams(match, wrap))
+
+        val seekRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        curTv = tvSub(11f)
+        remTv = tvSub(11f)
+        seek = SeekView(this)
+        seek.onSeek = { f ->
+            if (curDuration > 0) controller?.transportControls?.seekTo((f * curDuration).toLong())
+            touchExpand()
+        }
+        seekRow.addView(curTv)
+        seekRow.addView(seek, LinearLayout.LayoutParams(0, dp(24), 1f).apply { marginStart = dp(8); marginEnd = dp(8) })
+        seekRow.addView(remTv)
+        col.addView(seekRow, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(10) })
+
+        banTv = tvMain(22f).apply {
+            text = "⊘"; gravity = Gravity.CENTER
+            setOnClickListener {
+                val ca = findCustom(false)
+                if (ca != null) controller?.transportControls?.sendCustomAction(ca, null)
+                else controller?.transportControls?.skipToNext()
+                touchExpand()
+            }
+        }
+        likeTv = tvMain(22f).apply {
+            text = "♡"; gravity = Gravity.CENTER
+            setOnClickListener {
+                val ca = findCustom(true)
+                if (ca != null) controller?.transportControls?.sendCustomAction(ca, null) else liked = !liked
+                touchExpand(); refreshMusic()
+            }
+        }
+        val prev = ctrlBtn(android.R.drawable.ic_media_previous) { controller?.transportControls?.skipToPrevious() }
+        playBtn = ctrlBtn(android.R.drawable.ic_media_play) {
+            val c = controller
+            if (c?.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
+            else c?.transportControls?.play()
+        }
+        val next = ctrlBtn(android.R.drawable.ic_media_next) { controller?.transportControls?.skipToNext() }
+        val ctrl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        for (v in listOf<View>(banTv, prev, playBtn, next, likeTv)) ctrl.addView(v, LinearLayout.LayoutParams(0, dp(44), 1f))
+        col.addView(ctrl, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(6) })
+        return col
+    }
+
+    private fun buildToolsPage(): View {
+        val match = LinearLayout.LayoutParams.MATCH_PARENT
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(2), dp(18), dp(16))
+        }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        timeTv = tvMain(30f, true)
+        dateTv = tvSub(13f)
+        alarmTv = tvBase(12f, ORANGE, false)
+        left.addView(timeTv); left.addView(dateTv); left.addView(alarmTv)
+        batTv = tvMain(14f, true)
+        head.addView(left, LinearLayout.LayoutParams(0, wrap, 1f))
+        head.addView(batTv, LinearLayout.LayoutParams(wrap, wrap))
+        col.addView(head, LinearLayout.LayoutParams(match, wrap))
+
+        // baris timer: [ - 5 mnt + ] [ ▶ Timer ]
+        val trow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val stepper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = fillBg(22)
+        }
+        val minus = tvMain(20f, true).apply {
+            text = "−"; gravity = Gravity.CENTER
+            setOnClickListener { changeMin(-1); touchExpand() }
+        }
+        minTv = tvMain(14f, true).apply { gravity = Gravity.CENTER }
+        val plus = tvMain(20f, true).apply {
+            text = "+"; gravity = Gravity.CENTER
+            setOnClickListener { changeMin(1); touchExpand() }
+        }
+        stepper.addView(minus, LinearLayout.LayoutParams(dp(44), dp(44)))
+        stepper.addView(minTv, LinearLayout.LayoutParams(dp(64), dp(44)))
+        stepper.addView(plus, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val startTimer = tvBase(14f, Color.BLACK, true).apply {
+            text = "▶ Timer"; gravity = Gravity.CENTER
+            setPadding(dp(18), 0, dp(18), 0)
+            background = GradientDrawable().apply { setColor(ORANGE); cornerRadius = dp(22).toFloat() }
+            setOnClickListener {
+                resetTm(); startTm(); timerMode = true; timerPinned = true; goToPage(PG_TIMER); touchExpand()
+            }
+        }
+        trow.addView(stepper, LinearLayout.LayoutParams(wrap, dp(44)))
+        trow.addView(startTimer, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(10) })
+        col.addView(trow, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(10) })
+
+        // grid tombol 3 x 2
+        torchTv = toolBtn("Senter") { toggleTorch() }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val b1 = toolBtn("Stopwatch") {
+            timerMode = false; timerPinned = true
+            if (!swRunning) startSw()
+            goToPage(PG_TIMER)
+        }
+        val b3 = toolBtn("Kamera") {
+            launch(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); setExpanded(false)
+        }
+        val b4 = toolBtn("Wi-Fi") {
+            launch(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS))
+            setExpanded(false)
+        }
+        val b5 = toolBtn("Bluetooth") { launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); setExpanded(false) }
+        val b6 = toolBtn("Matikan Island") {
+            Prefs.setBool(this, "enabled", false)
+            stopSelf()
+        }
+        fun lpw(first: Boolean) = LinearLayout.LayoutParams(0, dp(40), 1f).apply { if (!first) marginStart = dp(8) }
+        row1.addView(b1, lpw(true)); row1.addView(torchTv, lpw(false)); row1.addView(b3, lpw(false))
+        row2.addView(b4, lpw(true)); row2.addView(b5, lpw(false)); row2.addView(b6, lpw(false))
+        col.addView(row1, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(10) })
+        col.addView(row2, LinearLayout.LayoutParams(match, wrap).apply { topMargin = dp(8) })
+        return col
+    }
+
+    private fun buildTimerPage(): View {
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(4), dp(18), dp(10))
+        }
+        val icon = tvBase(22f, ORANGE, false).apply {
+            text = "⏱"; gravity = Gravity.CENTER
+            background = circleBg(0x33FF9F0A)
+        }
+        row.addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tmLabel = tvSub(13f).apply {
+            setOnClickListener { timerMode = !timerMode; touchExpand(); refreshTimer() }
+        }
+        tmBig = tvBase(32f, ORANGE, true).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+        texts.addView(tmLabel); texts.addView(tmBig)
+        row.addView(texts, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(12) })
+        val reset = tvMain(20f, true).apply {
+            text = "↻"; gravity = Gravity.CENTER
+            background = fillBg(22)
+            setOnClickListener { if (!timerMode) resetSw() else resetTm(); touchExpand(); refreshTimer() }
+        }
+        tmPlay = tvBase(20f, Color.BLACK, true).apply {
+            text = "▶"; gravity = Gravity.CENTER
+            background = circleBg(ORANGE)
+            setOnClickListener {
+                if (!timerMode) { if (swRunning) pauseSw() else startSw() }
+                else { if (tmRunning) pauseTm() else startTm() }
+                touchExpand(); refreshTimer()
+            }
+        }
+        row.addView(reset, LinearLayout.LayoutParams(dp(44), dp(44)))
+        row.addView(tmPlay, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
+        return row
+    }
+
+    private fun buildSleepPage(): View {
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(4), dp(18), dp(14))
+        }
+        sleepView = SleepView(this)
+        row.addView(sleepView, LinearLayout.LayoutParams(dp(84), dp(84)))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wakeTv = tvSub(13f)
+        wakeTime = tvMain(32f, true)
+        sleepTv = tvBase(13f, PURPLE, false)
+        col.addView(wakeTv); col.addView(wakeTime); col.addView(sleepTv)
+        row.addView(col, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(16) })
+        return row
+    }
+
+    // ---------- tema & preferensi ----------
+
     private fun isGlass() = pb("glass", false)
 
-    /** Di mode kaca (latar putih) warna teks disesuaikan agar terbaca. */
     private fun tc(c: Int): Int {
         if (!isGlass()) return c
         return when (c) {
-            Color.WHITE -> 0xFF1C1C1E.toInt()
+            Color.WHITE -> DARK
             GREEN -> 0xFF1E8E3E.toInt()
             BLUE -> 0xFF0A60C8.toInt()
             ORANGE -> 0xFFB35C00.toInt()
+            PURPLE -> 0xFF5B4BDB.toInt()
             else -> c
         }
     }
 
     private fun isLandscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    private fun applyPrefs() {
+    private fun inSchedule(): Boolean {
+        if (!pb("schedOn", false)) return true
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val from = Prefs.int(this, "schedFrom", 8)
+        val to = Prefs.int(this, "schedTo", 22)
+        return if (from <= to) h in from until to else (h >= from || h < to)
+    }
+
+    private fun styleBg() {
         val glass = isGlass()
         val alpha = Prefs.int(this, "opacity", 100) * 255 / 100
         for (d in listOf(bg, bgBubble)) {
@@ -299,20 +692,42 @@ class IslandService : Service() {
             }
             d.alpha = alpha
         }
-        val titleC = if (glass) 0xFF1C1C1E.toInt() else Color.WHITE
+    }
+
+    private fun setCorner(r: Float) {
+        if (pb("notch", false)) bg.cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r)
+        else bg.cornerRadius = r
+    }
+
+    private fun applyPrefs() {
+        styleBg()
+        val glass = isGlass()
+        val titleC = if (glass) DARK else Color.WHITE
         val subC = if (glass) 0xFF5C5C61.toInt() else 0xFFB0B0B0.toInt()
-        titleTv.setTextColor(titleC); artistTv.setTextColor(subC); infoTv.setTextColor(subC)
+        for (t in mainTexts) t.setTextColor(titleC)
+        for (t in subTexts) t.setTextColor(subC)
         for (b in ctrlBtns) b.setColorFilter(titleC)
-        lp.y = dp(Prefs.int(this, "top", 8))
+        for (f in fills) f.setColor(if (glass) 0x1A000000 else 0x26FFFFFF)
+        seek.fillColor = titleC
+        seek.trackColor = if (glass) 0x33000000 else 0x44FFFFFF
+        mEq.color = titleC
+
+        val ph = pillH()
+        pillRow.layoutParams.height = ph
+        (panel.layoutParams as FrameLayout.LayoutParams).topMargin = ph + dp(4)
+        panel.requestLayout()
+        lp2.width = ph; lp2.height = ph
+        lp.y = if (pb("notch", false)) 0 else dp(Prefs.int(this, "top", 8))
         lp2.y = lp.y
-        if (!expanded) lp.width = dp(Prefs.int(this, "width", 160))
+        if (!expanded) { lp.width = collW(); lp.height = ph }
+        setCorner(min(lp.height / 2f, dp(30).toFloat()))
         if (attached) {
             try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
             try { wm.updateViewLayout(bubble, lp2) } catch (_: Exception) {}
         }
     }
 
-    // ---------- Data ----------
+    // ---------- media ----------
 
     private fun refreshController() {
         controller = try {
@@ -324,6 +739,113 @@ class IslandService : Service() {
         val md = controller?.metadata
         curTitle = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
         curArtist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+        curDuration = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        curCover = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        val key = "$curTitle|$curArtist"
+        if (key != trackKey) { trackKey = key; liked = false }
+    }
+
+    private fun currentPosition(): Long {
+        val ps = controller?.playbackState ?: return 0L
+        var pos = ps.position
+        if (ps.state == PlaybackState.STATE_PLAYING) {
+            pos += ((SystemClock.elapsedRealtime() - ps.lastPositionUpdateTime) * ps.playbackSpeed).toLong()
+        }
+        return if (curDuration > 0) pos.coerceIn(0L, curDuration) else max(0L, pos)
+    }
+
+    /** Cari aksi kustom "suka" (like=true) atau "tidak suka" (like=false) dari aplikasi musik. */
+    private fun findCustom(like: Boolean): PlaybackState.CustomAction? {
+        val acts = controller?.playbackState?.customActions ?: return null
+        val banKeys = listOf("dislike", "thumbs down", "ban", "hide", "not interested", "block", "tidak suka")
+        val likeKeys = listOf("like", "heart", "favorite", "favourite", "love", "suka", "save", "simpan")
+        return acts.firstOrNull { a ->
+            val n = a.name.toString().lowercase()
+            val isBan = banKeys.any { n.contains(it) }
+            if (like) !isBan && likeKeys.any { n.contains(it) } else isBan
+        }
+    }
+
+    // ---------- stopwatch & timer ----------
+
+    private fun swElapsed(): Long =
+        if (swRunning) swAccum + (SystemClock.elapsedRealtime() - swBase) else swAccum
+
+    private fun startSw() { swBase = SystemClock.elapsedRealtime(); swRunning = true }
+    private fun pauseSw() { swAccum = swElapsed(); swRunning = false }
+    private fun resetSw() { swRunning = false; swAccum = 0L }
+
+    private fun tmRemaining(): Long =
+        if (tmRunning) max(0L, tmEnd - SystemClock.elapsedRealtime()) else tmLeft
+
+    private fun startTm() {
+        if (tmLeft <= 0L) tmLeft = Prefs.int(this, "tmMin", 5) * 60_000L
+        tmEnd = SystemClock.elapsedRealtime() + tmLeft
+        tmRunning = true
+    }
+    private fun pauseTm() { tmLeft = tmRemaining(); tmRunning = false }
+    private fun resetTm() { tmRunning = false; tmLeft = 0L }
+
+    private fun changeMin(d: Int) {
+        val m = (Prefs.int(this, "tmMin", 5) + d).coerceIn(1, 180)
+        Prefs.setInt(this, "tmMin", m)
+        if (!tmRunning) tmLeft = 0L
+        minTv.text = "$m mnt"
+    }
+
+    private fun checkTimers() {
+        if (tmRunning && tmEnd - SystemClock.elapsedRealtime() <= 0L) {
+            tmRunning = false; tmLeft = 0L
+            timerDoneAt = SystemClock.elapsedRealtime()
+            buzz()
+        }
+    }
+
+    private fun buzz() {
+        try {
+            val v = getSystemService(Vibrator::class.java)
+            v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 150, 300, 150, 500), -1))
+        } catch (_: Exception) {}
+    }
+
+    private fun toggleTorch() {
+        try {
+            val cm = getSystemService(CameraManager::class.java)
+            val id = cm.cameraIdList.firstOrNull {
+                val ch = cm.getCameraCharacteristics(it)
+                ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: return
+            torchOn = !torchOn
+            cm.setTorchMode(id, torchOn)
+            torchTv.text = if (torchOn) "Senter ON" else "Senter"
+        } catch (_: Exception) { torchOn = false }
+    }
+
+    private fun launch(i: Intent) {
+        try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+    }
+
+    // ---------- format ----------
+
+    private fun fmtMs(ms: Long, centis: Boolean): String {
+        val t = max(0L, ms)
+        val h = t / 3_600_000L
+        val m = (t / 60_000L) % 60
+        val s = (t / 1000L) % 60
+        val cs = (t % 1000L) / 10
+        val base = if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%d:%02d", m, s)
+        return if (centis) base + String.format(Locale.US, ".%02d", cs) else base
+    }
+
+    private fun fmtDur(ms: Long): String {
+        val mins = max(0L, ms) / 60_000L
+        val h = mins / 60
+        val m = mins % 60
+        return if (h > 0) "$h j $m m" else "$m m"
     }
 
     private fun fmtSpeed(b: Long): String = when {
@@ -337,6 +859,8 @@ class IslandService : Service() {
         b < 1024 * 1024 -> "${b / 1024}K"
         else -> "${b / 1048576}M"
     }
+
+    // ---------- FPS & cuaca ----------
 
     private fun manageFps() {
         val want = pb("showFps", false)
@@ -360,7 +884,6 @@ class IslandService : Service() {
         else -> "🌡" to "Cuaca"
     }
 
-    /** Ambil cuaca dari Open-Meteo (tanpa API key). Lokasi dari lokasi terakhir; default Jakarta. */
     private fun maybeFetchWeather() {
         if (!pb("showWeather", true)) return
         val now = SystemClock.elapsedRealtime()
@@ -394,91 +917,343 @@ class IslandService : Service() {
                 val (ic, d) = weatherInfo(cur.getInt("weather_code"))
                 handler.post { wTemp = t; wIcon = ic; wDesc = d; wCity = city }
             } catch (e: Exception) {
-                // coba lagi 5 menit kemudian
                 handler.post { lastWeather = SystemClock.elapsedRealtime() - 25 * 60 * 1000L }
             }
         }.start()
     }
 
-    // ---------- Aktivitas ----------
+    // ---------- aktivitas pill ----------
 
     private fun buildActs(prio: MutableList<Act>): List<Act> {
         val nowMs = System.currentTimeMillis()
+        val nowEl = SystemClock.elapsedRealtime()
+
+        val ci = callInfo
+        if (ci != null && pb("showCall", true) && (!ci.incoming || callHidden)) {
+            prio += Act("call", "📞 ${ci.name}", if (ci.incoming) "Panggilan masuk" else "Berlangsung",
+                GREEN, "📞", GREEN, GREEN)
+        }
         val nTitle = IslandBus.title
         if (pb("showNotif", true) && !pb("cardNotif", true) && nTitle != null && nowMs - IslandBus.time < 5000) {
-            prio += Act("🔔 ${IslandBus.app}", nTitle, Color.WHITE, "🔔")
+            prio += Act("notif", "🔔 ${IslandBus.app}", nTitle, Color.WHITE, "🔔")
+        }
+        val paid = IslandBus.paidAmount
+        if (pb("showPaid", true) && paid != null && nowMs - IslandBus.paidTime < 6000) {
+            prio += Act("paid", "✓ Dibayar", paid, GREEN, "✓", GREEN, GREEN)
+        }
+        if (timerDoneAt != 0L && nowEl - timerDoneAt < 10_000L) {
+            prio += Act("timerdone", "⏰ Timer selesai", "00:00", ORANGE, "⏰", ORANGE, ORANGE)
         }
         if (playing && curTitle != null) {
-            prio += Act("♪ $curTitle", "▮▮▮", GREEN, "♪", GREEN)
+            prio += Act("media", "$curTitle", "", GREEN, "♪", GREEN, Color.WHITE, eq = pb("fxEq", true), cover = true)
+        }
+        if (tmRunning) {
+            prio += Act("timer", "⏳ Timer", fmtMs(((tmRemaining() + 999) / 1000) * 1000, false), ORANGE, "⏳", ORANGE)
+        }
+        if (swRunning) {
+            prio += Act("sw", "⏱ Stopwatch", fmtMs(swElapsed(), false), ORANGE, "⏱", ORANGE)
         }
         if (charging && pb("showBattery", true)) {
-            prio += Act("⚡ Mengisi", "$battery%", GREEN, "$battery", GREEN, GREEN)
+            prio += Act("charge", "⚡ Mengisi", "$battery%", GREEN, "$battery", GREEN, GREEN)
         }
+
         val others = ArrayList<Act>()
         if (pb("showBattery", true) && !charging) {
-            others += Act("Baterai", "$battery%", if (battery <= 15) ORANGE else Color.WHITE, "$battery",
-                if (battery <= 15) ORANGE else Color.WHITE)
+            val c = if (battery <= 15) ORANGE else Color.WHITE
+            others += Act("bat", "Baterai", "$battery%", c, "$battery", c)
         }
         val t = wTemp
-        if (pb("showWeather", true) && t != null) {
-            others += Act("$wIcon $t°C", wCity, BLUE, "$t°", BLUE)
+        if (pb("showWeather", true) && t != null) others += Act("weather", "$wIcon $t°C", wCity, BLUE, "$t°", BLUE)
+        val al = nextAlarm
+        if (pb("showAlarm", true) && al != null && al - System.currentTimeMillis() in 0..43_200_000L) {
+            val s = fmtTime.format(Date(al))
+            others += Act("alarm", "⏰ Alarm", s, PURPLE, s, PURPLE)
         }
-        if (pb("showNet", true)) {
-            others += Act("Internet", "↓ ${fmtSpeed(speed)}", BLUE, fmtShort(speed), BLUE)
-        }
-        if (pb("showFps", false)) {
-            others += Act("FPS", "$fps", GREEN, "$fps", GREEN)
-        }
+        if (pb("showNet", true)) others += Act("net", "Internet", "↓ ${fmtSpeed(speed)}", BLUE, fmtShort(speed), BLUE)
+        if (pb("showFps", false)) others += Act("fps", "FPS", "$fps", GREEN, "$fps", GREEN)
         if (pb("showClock", false) || (others.isEmpty() && prio.isEmpty())) {
-            val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-            val date = SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date())
-            others += Act(time, date, Color.WHITE, time)
+            val time = fmtTime.format(Date())
+            others += Act("clock", time, SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date()), Color.WHITE, time)
         }
         val rot = if (others.isEmpty()) 0 else (ticks / 4) % others.size
-        val rotated = others.drop(rot) + others.take(rot)
-        return prio + rotated
+        return prio + others.drop(rot) + others.take(rot)
     }
 
     private fun update() {
         ticks++
+        if (ticks % 10 == 1) {
+            nextAlarm = try { getSystemService(AlarmManager::class.java).nextAlarmClock?.triggerTime } catch (e: Exception) { null }
+        }
+        val okShow = !isLandscape() && inSchedule()
+        if (!okShow) {
+            hidden = true
+            if (expanded) setExpanded(false)
+            root.visibility = View.GONE
+            bubble.visibility = View.GONE
+            fpsRunning = false
+            return
+        }
+
         val rx = TrafficStats.getTotalRxBytes()
         if (lastRx > 0 && rx != TrafficStats.UNSUPPORTED.toLong()) speed = (rx - lastRx).coerceAtLeast(0L)
         lastRx = rx
         fps = frames; frames = 0
         manageFps()
         refreshController()
+        checkTimers()
         maybeFetchWeather()
 
         val prio = ArrayList<Act>()
         val acts = buildActs(prio)
         val p = acts[0]
+
+        val topTag = prio.firstOrNull()?.tag
+        if (topTag != lastTopTag) {
+            if (topTag == "notif" || topTag == "call" || topTag == "paid" || topTag == "timerdone") fx()
+            lastTopTag = topTag
+        }
+
+        val show = pb("alwaysShow", true) || prio.isNotEmpty() || expanded
+        hidden = !show
+        root.visibility = if (show) View.VISIBLE else View.GONE
+
         leftTv.text = p.left; leftTv.setTextColor(tc(p.leftColor))
         rightTv.text = p.right; rightTv.setTextColor(tc(p.rightColor))
-
-        val show = !isLandscape() && (pb("alwaysShow", true) || prio.isNotEmpty() || expanded)
-        root.visibility = if (show) View.VISIBLE else View.GONE
+        val cv = curCover
+        if (p.cover && cv != null) {
+            if (shownCover !== cv) { pillIcon.setImageBitmap(cv); shownCover = cv }
+            pillIcon.visibility = View.VISIBLE
+        } else pillIcon.visibility = View.GONE
+        pillEq.visibility = if (p.eq) View.VISIBLE else View.GONE
+        pillEq.color = tc(GREEN)
+        pillEq.active = p.eq
 
         val sec = acts.getOrNull(1)
         val wantBubble = show && !expanded && anim?.isRunning != true && pb("dual", true) && sec != null
         if (wantBubble && sec != null) {
             bubble.text = sec.bubble
             bubble.setTextColor(tc(sec.bubbleColor))
-            lp2.x = lp.width / 2 + dp(24)
+            lp2.x = lp.width / 2 + pillH() / 2 + dp(6)
             bubble.visibility = View.VISIBLE
             try { wm.updateViewLayout(bubble, lp2) } catch (_: Exception) {}
         } else bubble.visibility = View.GONE
 
+        if (expanded) refreshPanel()
+    }
+
+    // ---------- panggilan ----------
+
+    private fun handleCall(info: CallInfo?) {
+        val old = callInfo
+        callInfo = info
+        if (info == null) { callCard.dismiss(); callHidden = false; return }
+        if (old != null && old.key == info.key && old.incoming == info.incoming) return
+        if (info.incoming && pb("showCall", true) && !isLandscape()) {
+            callHidden = false
+            callCard.show(info) { callHidden = true }
+            fx()
+        } else callCard.dismiss()
+    }
+
+    // ---------- efek ----------
+
+    private fun fx() {
+        if (pb("fxShake", true)) shake()
+        if (pb("fxWave", true)) wave()
+    }
+
+    private fun shake() {
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 420
+            addUpdateListener {
+                val v = it.animatedValue as Float
+                lp.x = (sin(v * Math.PI * 6) * dp(8) * (1 - v)).toInt()
+                try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) {
+                    lp.x = 0
+                    try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
+                }
+            })
+            start()
+        }
+    }
+
+    private fun wave() {
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 650
+            repeatCount = 1
+            addUpdateListener {
+                val v = it.animatedValue as Float
+                val a = (sin(v * Math.PI) * 255).toInt()
+                bg.setStroke(dp(3), Color.argb(a, 120, 200, 255))
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) { styleBg() }
+            })
+            start()
+        }
+    }
+
+    // ---------- panel ----------
+
+    private fun touchExpand() {
+        if (!expanded) return
+        handler.removeCallbacks(collapseRun)
+        handler.postDelayed(collapseRun, 8000)
+    }
+
+    private fun availablePages(): List<Int> {
+        val l = ArrayList<Int>()
+        if (controller != null) l += PG_MUSIC
+        l += PG_TOOLS
+        if (timerPinned || swElapsed() > 0L || tmRunning || tmLeft > 0L) l += PG_TIMER
+        if (nextAlarm != null) l += PG_SLEEP
+        return l
+    }
+
+    private fun showPageInternal(p: Int) {
+        currentPage = p
+        for ((id, v) in pageViews) v.visibility = if (id == p) View.VISIBLE else View.GONE
+        updateDots()
+    }
+
+    private fun updateDots() {
+        val l = availablePages()
+        dotsTv.visibility = if (expanded && l.size > 1) View.VISIBLE else View.GONE
+        dotsTv.text = l.joinToString("  ") { if (it == currentPage) "●" else "○" }
+    }
+
+    private fun goToPage(p: Int) {
+        showPageInternal(p)
         if (expanded) {
-            titleTv.text = curTitle ?: "Tidak ada media diputar"
-            artistTv.text = curArtist ?: ""
-            playBtn.setImageResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
-            val parts = ArrayList<String>()
-            val t = wTemp
-            if (pb("showWeather", true) && t != null) parts += "$wIcon $t°C $wDesc · $wCity"
-            if (pb("showFps", false)) parts += "$fps FPS"
-            parts += "↓ ${fmtSpeed(speed)}"
-            parts += "🔋 $battery%"
-            infoTv.text = parts.joinToString("   |   ")
+            animateTo(expW(), expH(), null)
+            pageViews[p]?.let { it.alpha = 0f; it.animate().alpha(1f).setDuration(160).start() }
+            refreshPanel()
+        }
+    }
+
+    private fun pageStep(d: Int) {
+        val l = availablePages()
+        val n = l.indexOf(currentPage) + d
+        if (n in l.indices) goToPage(l[n])
+    }
+
+    private fun refreshPanel() {
+        val av = availablePages()
+        if (currentPage !in av) { goToPage(av.first()); return }
+        updateDots()
+        when (currentPage) {
+            PG_MUSIC -> refreshMusic()
+            PG_TOOLS -> refreshTools()
+            PG_TIMER -> refreshTimer()
+            else -> refreshSleep()
+        }
+    }
+
+    private fun refreshMusic() {
+        titleTv.text = curTitle ?: "Tidak ada media diputar"
+        artistTv.text = curArtist ?: ""
+        val cv = curCover
+        if (shownCover !== cv) {
+            if (cv != null) coverIv.setImageBitmap(cv) else coverIv.setImageDrawable(null)
+            shownCover = cv
+        }
+        mEq.active = playing && pb("fxEq", true)
+        mEq.visibility = if (pb("fxEq", true)) View.VISIBLE else View.GONE
+        playBtn.setImageResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+        if (curDuration > 0) {
+            val pos = currentPosition()
+            seek.progress = pos.toFloat() / curDuration
+            curTv.text = fmtMs(pos, false)
+            remTv.text = "-" + fmtMs(curDuration - pos, false)
+        } else {
+            seek.progress = 0f; curTv.text = ""; remTv.text = ""
+        }
+        likeTv.text = if (liked) "♥" else "♡"
+        likeTv.setTextColor(if (liked) PINK else if (isGlass()) DARK else Color.WHITE)
+    }
+
+    private fun refreshTools() {
+        val now = Date()
+        timeTv.text = fmtTime.format(now)
+        dateTv.text = fmtDate.format(now)
+        val al = nextAlarm
+        alarmTv.text = if (al != null) "⏰ ${fmtTime.format(Date(al))} · ${fmtDur(al - System.currentTimeMillis())}" else ""
+        batTv.text = "▮ $battery%"
+        minTv.text = "${Prefs.int(this, "tmMin", 5)} mnt"
+        torchTv.text = if (torchOn) "Senter ON" else "Senter"
+    }
+
+    private fun refreshTimer() {
+        if (!timerMode) {
+            tmLabel.text = "Stopwatch · ${if (swRunning) "berjalan" else "jeda"}"
+            tmBig.text = fmtMs(swElapsed(), true)
+            tmPlay.text = if (swRunning) "⏸" else "▶"
+        } else {
+            tmLabel.text = "Timer · ${if (tmRunning) "berjalan" else "jeda"}"
+            val rem = if (tmRunning || tmLeft > 0L) tmRemaining() else Prefs.int(this, "tmMin", 5) * 60_000L
+            tmBig.text = fmtMs(((rem + 999) / 1000) * 1000, false)
+            tmPlay.text = if (tmRunning) "⏸" else "▶"
+        }
+    }
+
+    private fun refreshSleep() {
+        val al = nextAlarm
+        if (al == null) {
+            wakeTv.text = "Belum ada alarm"; wakeTime.text = "--:--"; sleepTv.text = ""
+            sleepView.set(0f, "--", "")
+            return
+        }
+        val rem = al - System.currentTimeMillis()
+        val a = Calendar.getInstance().apply { timeInMillis = al }
+        val n = Calendar.getInstance()
+        val sameDay = a.get(Calendar.DAY_OF_YEAR) == n.get(Calendar.DAY_OF_YEAR) && a.get(Calendar.YEAR) == n.get(Calendar.YEAR)
+        wakeTv.text = "Bangun · ${if (sameDay) "hari ini" else "besok"}"
+        wakeTime.text = fmtTime.format(Date(al))
+        sleepTv.text = "🌙 Tidur — ${fmtDur(rem)}"
+        val h = max(0L, rem) / 3_600_000L
+        val m = (max(0L, rem) / 60_000L) % 60
+        sleepView.set(1f - (rem / 43_200_000f).coerceIn(0f, 1f), String.format(Locale.US, "%d:%02d", h, m), "tersisa")
+    }
+
+    private fun animateTo(tw: Int, th: Int, onEnd: (() -> Unit)?) {
+        val fw = lp.width
+        val fh = lp.height
+        anim?.cancel()
+        anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320
+            interpolator = OvershootInterpolator(0.7f)
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                lp.width = (fw + (tw - fw) * f).toInt()
+                lp.height = (fh + (th - fh) * f).toInt()
+                setCorner(min(lp.height / 2f, dp(30).toFloat()))
+                try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(a: Animator) { cancelled = true }
+                override fun onAnimationEnd(a: Animator) { if (!cancelled) onEnd?.invoke() }
+            })
+            start()
+        }
+    }
+
+    /** Konten tumbuh bersama island dan "keluar dari blur" (liquid expansion). */
+    private fun liquidIn() {
+        panel.alpha = 0f; panel.scaleX = 0.9f; panel.scaleY = 0.9f
+        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(80).setDuration(280).start()
+        if (Build.VERSION.SDK_INT >= 31 && pb("fxBlur", true)) {
+            ValueAnimator.ofFloat(26f, 0f).apply {
+                duration = 420
+                addUpdateListener { a ->
+                    val r = a.animatedValue as Float
+                    panel.setRenderEffect(if (r < 0.5f) null else RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
+                }
+                start()
+            }
         }
     }
 
@@ -488,33 +1263,65 @@ class IslandService : Service() {
         handler.removeCallbacks(collapseRun)
         if (v) {
             bubble.visibility = View.GONE
+            showPageInternal(if (controller != null) PG_MUSIC else PG_TOOLS)
             panel.visibility = View.VISIBLE
+            liquidIn()
             if (pb("haptic", true)) root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            handler.postDelayed(collapseRun, 6000)
-            update()
+            handler.postDelayed(collapseRun, 8000)
+            handler.removeCallbacks(fastTick)
+            handler.post(fastTick)
+            animateTo(expW(), expH(), null)
+        } else {
+            timerPinned = false
+            dotsTv.visibility = View.GONE
+            panel.animate().alpha(0f).setStartDelay(0).setDuration(140).start()
+            animateTo(collW(), pillH()) { panel.visibility = View.GONE }
         }
-        val screenW = resources.displayMetrics.widthPixels
-        val tw = if (v) minOf(dp(340), screenW - dp(24)) else dp(Prefs.int(this, "width", 160))
-        val th = if (v) dp(190) else dp(36)
-        val fw = lp.width
-        val fh = lp.height
-        anim?.cancel()
-        anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 300
-            interpolator = OvershootInterpolator(0.7f)
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                lp.width = (fw + (tw - fw) * f).toInt()
-                lp.height = (fh + (th - fh) * f).toInt()
-                bg.cornerRadius = minOf(lp.height / 2f, dp(30).toFloat())
-                try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: Animator) {
-                    if (!v) panel.visibility = View.GONE
-                }
-            })
+    }
+
+    // ---------- easter egg ----------
+
+    private fun showEgg() {
+        val msg = "* You're filled with DETERMINATION."
+        val tvE = TextView(this).apply {
+            typeface = Typeface.MONOSPACE; setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setPadding(dp(16), dp(14), dp(16), dp(14)); minLines = 2
+        }
+        val inner = FrameLayout(this).apply {
+            background = GradientDrawable().apply { setColor(Color.BLACK); setStroke(dp(3), Color.WHITE) }
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(tvE)
+        }
+        val gdr = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(14).toFloat(); setStroke(dp(2), Color.RED) }
+        val outer = FrameLayout(this).apply {
+            setPadding(dp(4), dp(4), dp(4), dp(4)); background = gdr; addView(inner)
+        }
+        val p = WindowManager.LayoutParams(
+            minOf(dp(340), resources.displayMetrics.widthPixels - dp(24)), WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(70) }
+        try { wm.addView(outer, p) } catch (e: Exception) { return }
+        val rb = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 1500; repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { gdr.setStroke(dp(2), Color.HSVToColor(floatArrayOf(it.animatedValue as Float, 1f, 1f))) }
             start()
         }
+        var i = 0
+        val typer = object : Runnable {
+            override fun run() {
+                i++
+                tvE.text = msg.substring(0, min(i, msg.length))
+                if (i < msg.length) handler.postDelayed(this, 45)
+                else handler.postDelayed({
+                    rb.cancel()
+                    try { wm.removeView(outer) } catch (_: Exception) {}
+                }, 2500)
+            }
+        }
+        handler.post(typer)
     }
 }
