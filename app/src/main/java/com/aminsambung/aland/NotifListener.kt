@@ -18,7 +18,8 @@ class NotifData(
     val contentIntent: PendingIntent? = null,
     val reply: Notification.Action? = null,
     val icon: Drawable? = null,
-    val demo: Boolean = false
+    val demo: Boolean = false,
+    val markRead: Notification.Action? = null
 )
 
 /** Panggilan telepon (dari notifikasi aplikasi telepon). */
@@ -30,7 +31,11 @@ class CallInfo(
     val decline: PendingIntent?
 )
 
+/** Notifikasi berprogres (unduhan, pengantaran, dll). */
+class ProgressInfo(val key: String, val title: String, val pct: Int, val time: Long)
+
 object IslandBus {
+    @Volatile var progress: ProgressInfo? = null
     @Volatile var app: String = ""
     @Volatile var title: String? = null
     @Volatile var time: Long = 0L
@@ -68,6 +73,17 @@ class NotifListener : NotificationListenerService() {
         if (n.category == Notification.CATEGORY_CALL) { handleCall(sbn, n); return }
         if (sbn.packageName in walletPkgs && handlePaid(n)) return
 
+        val pMax = n.extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+        if (pMax > 0 && !n.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false) &&
+            n.category != Notification.CATEGORY_TRANSPORT
+        ) {
+            val pTitle = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+            val pct = (n.extras.getInt(Notification.EXTRA_PROGRESS, 0).toLong() * 100 / pMax).toInt().coerceIn(0, 100)
+            IslandBus.progress = if (pct >= 100) null
+            else ProgressInfo(sbn.key, pTitle.ifBlank { "Proses" }, pct, System.currentTimeMillis())
+            return
+        }
+
         if (sbn.isOngoing) return
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if (n.category == Notification.CATEGORY_TRANSPORT) return
@@ -89,11 +105,15 @@ class NotifListener : NotificationListenerService() {
 
         val reply = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
         val icon = try { n.getLargeIcon()?.loadDrawable(this) } catch (e: Exception) { null }
-        val d = NotifData(sbn.key, sbn.packageName, label, title, text, n.contentIntent, reply, icon)
+        val mr = if (android.os.Build.VERSION.SDK_INT >= 28)
+            n.actions?.firstOrNull { it.semanticAction == Notification.Action.SEMANTIC_ACTION_MARK_AS_READ } else null
+        val d = NotifData(sbn.key, sbn.packageName, label, title, text, n.contentIntent, reply, icon, false, mr)
         main.post { IslandBus.onNotif?.invoke(d) }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        val pg = IslandBus.progress
+        if (pg != null && pg.key == sbn.key) IslandBus.progress = null
         val c = IslandBus.call
         if (c != null && c.key == sbn.key) {
             IslandBus.call = null

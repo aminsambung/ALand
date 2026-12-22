@@ -67,7 +67,7 @@ class NotifCard(
     private fun imm() = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 
     private fun tv(sp: Float, color: Int, bold: Boolean = false) = TextView(ctx).apply {
-        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * Prefs.int(ctx, "textScale", 100) / 100f)
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
@@ -158,7 +158,7 @@ class NotifCard(
             }
             val edit = EditText(ctx).apply {
                 hint = "Reply..."; setHintTextColor(0xFF8E8E93.toInt()); setTextColor(dark)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * Prefs.int(ctx, "textScale", 100) / 100f)
                 setSingleLine(true)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 imeOptions = EditorInfo.IME_ACTION_SEND
@@ -176,11 +176,26 @@ class NotifCard(
             }
             replyRow.addView(edit, LinearLayout.LayoutParams(0, dp(44), 1f))
             replyRow.addView(sendBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(8) })
-            actions.addView(replyBtn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(44), Gravity.CENTER_HORIZONTAL))
+            val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            btnRow.addView(replyBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)))
+            if (d.markRead != null || d.demo) {
+                val markBtn = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+                    setPadding(dp(16), 0, dp(16), 0)
+                    background = pillBg(0x66FFFFFF, 0xB3FFFFFF.toInt(), dp(22).toFloat())
+                    addView(tv(13f, dark, true).apply { text = "Tandai dibaca" })
+                    setOnClickListener {
+                        try { d.markRead?.actionIntent?.send() } catch (_: Exception) {}
+                        dismiss()
+                    }
+                }
+                btnRow.addView(markBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(8) })
+            }
+            actions.addView(btnRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(44)))
             actions.addView(replyRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(44)))
             card.addView(actions, LinearLayout.LayoutParams(match, dp(44)).apply { topMargin = dp(10) })
 
-            replyBtn.setOnClickListener { enterReply(replyBtn, replyRow, edit) }
+            replyBtn.setOnClickListener { enterReply(btnRow, replyRow, edit) }
             sendBtn.setOnClickListener { sendReply(edit, sendBtn) }
             edit.setOnEditorActionListener { _, id, _ ->
                 if (id == EditorInfo.IME_ACTION_SEND) { sendReply(edit, sendBtn); true } else false

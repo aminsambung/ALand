@@ -27,7 +27,7 @@ class CallCard(private val ctx: Context, private val wm: WindowManager) {
     private fun dp(v: Int) = ctx.dp(v)
 
     private fun label(sp: Float, color: Int, bold: Boolean) = TextView(ctx).apply {
-        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * Prefs.int(ctx, "textScale", 100) / 100f)
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
@@ -61,19 +61,18 @@ class CallCard(private val ctx: Context, private val wm: WindowManager) {
         root.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
 
         val decline = label(20f, Color.WHITE, true).apply {
-            text = "✕"; gravity = Gravity.CENTER
+            text = "✆"; gravity = Gravity.CENTER; rotation = 135f
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFF3B30.toInt()) }
             setOnClickListener { declineCall(info); dismiss() }
         }
         root.addView(decline, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 
-        val answer = label(15f, Color.WHITE, true).apply {
-            text = "Jawab"; gravity = Gravity.CENTER
-            setPadding(dp(20), 0, dp(20), 0)
-            background = GradientDrawable().apply { setColor(0xFF30D158.toInt()); cornerRadius = dp(24).toFloat() }
+        val answer = label(20f, Color.WHITE, true).apply {
+            text = "✆"; gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF30D158.toInt()) }
             setOnClickListener { answerCall(info); dismiss() }
         }
-        root.addView(answer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)).apply { marginStart = dp(8) })
+        root.addView(answer, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 
         val gd = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true

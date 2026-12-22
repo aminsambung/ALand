@@ -3,7 +3,9 @@ package com.aminsambung.aland
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +13,8 @@ import android.provider.Settings
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,6 +29,8 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
+    companion object { var lastTab = 0 }
+
     private lateinit var sw: SwitchCompat
     private var eggTaps = 0
 
@@ -38,6 +44,7 @@ class MainActivity : AppCompatActivity() {
         val holder = FrameLayout(this)
 
         fun select(i: Int) {
+            lastTab = i
             pages.forEachIndexed { idx, v -> v.visibility = if (idx == i) View.VISIBLE else View.GONE }
             labels.forEachIndexed { idx, t ->
                 t.setTypeface(null, if (idx == i) Typeface.BOLD else Typeface.NORMAL)
@@ -54,7 +61,7 @@ class MainActivity : AppCompatActivity() {
             bar.addView(t, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             holder.addView(pages[i])
         }
-        select(0)
+        select(lastTab)
 
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -126,7 +133,12 @@ class MainActivity : AppCompatActivity() {
         check(c, "FPS layar", "showFps", false)
         check(c, "Jam & tanggal", "showClock", false)
         check(c, "Alarm berikutnya (kurang dari 12 jam)", "showAlarm", true)
-        check(c, "Panggilan masuk", "showCall", true)
+        check(c, "Halaman kalender", "showCalendar", true)
+        check(c, "Halaman minum air (catat 250 mL per tap)", "showWater", true)
+        check(c, "Waktu shalat + pengingat di pill (perkiraan, metode Kemenag)", "showPrayer", true)
+        check(c, "Panggilan masuk + durasi dan gelombang saat berbicara", "showCall", true)
+        check(c, "Tanda Ring / Silent / Getar saat mode suara berubah", "showRinger", true)
+        check(c, "Progres unduhan/pengantaran dari notifikasi (garis di pill)", "showProgress", true)
         check(c, "\"Dibayar\" saat bayar dengan HP (notifikasi dompet digital)", "showPaid", true)
         check(c, "Notifikasi masuk", "showNotif", true) { on ->
             if (on && !NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)) {
@@ -149,20 +161,50 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun looksTab() = tab { c ->
-        text(c, "Ukuran & posisi", 18f, true)
+        text(c, "Tema pill", 18f, true)
+        val presets = listOf("Klasik", "Crystal Glass", "Halo", "Matcha", "Merah Sinyal", "Samudra", "Senja", "Aurora")
+        val hs = HorizontalScrollView(this)
+        val prow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        presets.forEach { n -> prow.addView(Button(this).apply { text = n; setOnClickListener { preset(n) } }) }
+        hs.addView(prow)
+        c.addView(hs)
+
+        text(c, "Warna pill", 18f, true)
+        modeRow(c, listOf("Hitam", "Solid", "Gradien"), "pillMode", 0)
+        colorRow(c, "Warna solid / awal gradien", "colorA", Color.BLACK)
+        colorRow(c, "Warna akhir gradien", "colorB", 0xFF5856D6.toInt())
+        text(c, "Arah gradien", 14f, false)
+        modeRow(c, listOf("Kiri → kanan", "Atas → bawah", "Diagonal ↘", "Diagonal ↗"), "gradDir", 0)
         seek(c, "Transparansi", "opacity", 20, 100, 100)
-        seek(c, "Lebar pill (dp)", "width", 100, 260, 160)
-        seek(c, "Tinggi pill (dp)", "pillH", 24, 48, 36)
+        check(c, "Gaya kaca OneUI 10 (putih tembus pandang, menimpa warna di atas)", "glass", false)
+        check(c, "Garis tepi pill", "outline", false)
+        colorRow(c, "Warna garis tepi", "outlineColor", 0x66FFFFFF)
+        seek(c, "Tebal garis tepi (dp)", "outlineW", 1, 4, 1)
+
+        text(c, "Ukuran pill", 18f, true)
+        seek(c, "Lebar dasar (dp)", "width", 100, 260, 160)
+        seek(c, "Tinggi dasar (dp)", "pillH", 24, 48, 36)
+        seek(c, "Perbesar ke kiri (dp)", "extraL", 0, 80, 0)
+        seek(c, "Perbesar ke kanan (dp)", "extraR", 0, 80, 0)
+        seek(c, "Perbesar ke atas (dp)", "extraU", 0, 40, 0)
+        seek(c, "Perbesar ke bawah (dp)", "extraD", 0, 60, 0)
         seek(c, "Jarak dari atas (dp)", "top", 0, 60, 8)
         check(c, "Mode notch (menempel ke tepi atas, cocok untuk kamera tengah)", "notch", false)
         check(c, "Selalu tampilkan pill (matikan = muncul hanya saat ada aktivitas)", "alwaysShow", true)
 
-        text(c, "Gaya", 18f, true)
-        check(c, "Gaya kaca OneUI 10 untuk pill (putih tembus pandang)", "glass", false)
-        check(c, "Garis tepi pill", "outline", false)
-        check(c, "Getar saat dibuka", "haptic", true)
+        text(c, "Ukuran teks", 18f, true)
+        seek(c, "Teks di pill, panel, dan kartu (%)", "textScale", 70, 220, 100)
 
-        text(c, "Efek", 18f, true)
+        text(c, "Panel ekspand", 18f, true)
+        seek(c, "Lebar panel (dp)", "expW", 260, 480, 360)
+        seek(c, "Tinggi panel musik (dp)", "musicH", 170, 380, 230)
+        seek(c, "Target minum air (mL)", "waterGoal", 1000, 4000, 2000)
+
+        text(c, "Animasi buka (saat layar menyala)", 18f, true)
+        modeRow(c, listOf("Tanpa", "Obsidian", "Gerhana", "Lompatan cahaya"), "openAnim", 0)
+
+        text(c, "Lainnya", 18f, true)
+        check(c, "Getar saat dibuka", "haptic", true)
         check(c, "Liquid: konten keluar dari blur saat island membesar (Android 12+)", "fxBlur", true)
         check(c, "Equalizer 60 fps", "fxEq", true)
         check(c, "Goyang saat ada aktivitas baru", "fxShake", true)
@@ -197,14 +239,112 @@ class MainActivity : AppCompatActivity() {
             "• \"Dibayar\" saat bayar dengan HP\n" +
             "• Kartu notifikasi kaca + balas cepat\n" +
             "• Mode notch, jadwal tampil, ukuran pill, efek\n" +
-            "• Geser kiri/kanan di panel untuk pindah halaman, geser atas untuk menutup", 14f, false)
+            "• Geser kiri/kanan di panel untuk pindah halaman, geser atas untuk menutup\n" +
+            "• Gaya iPhone: timer dengan tombol jeda dan X + deret tick, grafik jaringan berwarna, baterai bergambar dengan petir\n" +
+            "• Tema pill: warna solid atau gradien, garis tepi, kaca, ukuran bebas ke 4 arah, teks bisa diperbesar\n" +
+            "• Halaman kalender, minum air, dan waktu shalat; panel musik lebih panjang dengan volume\n" +
+            "• Animasi buka saat layar menyala; tombol \"Tandai dibaca\" di kartu notifikasi", 14f, false)
         text(c, "Batasan:", 16f, true)
         text(c, "• Aland memakai overlay biasa, bukan layanan aksesibilitas, jadi aplikasi bank tetap bisa dibuka. Konsekuensinya island tidak tampil di layar kunci.\n" +
             "• Tidak ada tombol screenshot dan \"screenshot bersih\" (butuh aksesibilitas).\n" +
-            "• FPS adalah frame rate layar, bukan FPS game.", 14f, false)
+            "• Waktu shalat dihitung di HP (perkiraan, bisa berbeda 1-3 menit dari jadwal resmi); lokasi memakai izin lokasi, tanpa itu dipakai Jakarta.\n" +
+            "• FPS adalah frame rate layar, bukan FPS game.\n" +
+            "• Merekam layar, detak jantung, glukosa, olahraga, lintasan balap, dan ISS di video itu adalah live activity khusus iPhone/Apple; tidak ada padanan di Android.", 14f, false)
     }
 
     // ---------- helper ----------
+
+    private val palette = longArrayOf(
+        0xFF000000, 0xFF1C1C1E, 0xFFFFFFFF, 0xFFFF3B30, 0xFFFF9500, 0xFFFFCC00, 0xFF34C759, 0xFF00C7BE,
+        0xFF32ADE6, 0xFF007AFF, 0xFF5856D6, 0xFFAF52DE, 0xFFFF2D55, 0xFFA2845E, 0xFF8E8E93, 0xFFF2D7D5
+    ).map { it.toInt() }
+
+    private fun preset(name: String) {
+        fun set(mode: Int, a: Long, b: Long, glass: Boolean, outline: Boolean, oc: Long, dir: Int) {
+            Prefs.setInt(this, "pillMode", mode)
+            Prefs.setInt(this, "colorA", a.toInt())
+            Prefs.setInt(this, "colorB", b.toInt())
+            Prefs.setBool(this, "glass", glass)
+            Prefs.setBool(this, "outline", outline)
+            Prefs.setInt(this, "outlineColor", oc.toInt())
+            Prefs.setInt(this, "gradDir", dir)
+        }
+        when (name) {
+            "Klasik" -> set(0, 0xFF000000, 0xFF000000, false, false, 0x66FFFFFF, 0)
+            "Crystal Glass" -> set(0, 0xFF000000, 0xFF000000, true, true, 0xE6FFFFFF, 0)
+            "Halo" -> set(0, 0xFF000000, 0xFF000000, false, true, 0xFF64D2FF, 0)
+            "Matcha" -> set(2, 0xFF8FB996, 0xFF3D5A45, false, false, 0x66FFFFFF, 1)
+            "Merah Sinyal" -> set(1, 0xFFE53935, 0xFFE53935, false, false, 0x66FFFFFF, 0)
+            "Samudra" -> set(2, 0xFF0A84FF, 0xFF5E5CE6, false, false, 0x66FFFFFF, 0)
+            "Senja" -> set(2, 0xFFFF9F0A, 0xFFFF2D55, false, false, 0x66FFFFFF, 0)
+            "Aurora" -> set(2, 0xFF00C7BE, 0xFFAF52DE, false, true, 0x66FFFFFF, 2)
+        }
+        refreshService()
+        recreate()
+    }
+
+    private fun modeRow(c: LinearLayout, labels: List<String>, key: String, def: Int) {
+        val hs = HorizontalScrollView(this)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btns = ArrayList<Button>()
+        fun paint() {
+            val cur = Prefs.int(this, key, def)
+            btns.forEachIndexed { i, b ->
+                b.alpha = if (i == cur) 1f else 0.45f
+                b.setTypeface(null, if (i == cur) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }
+        labels.forEachIndexed { i, n ->
+            val b = Button(this).apply {
+                text = n
+                setOnClickListener { Prefs.setInt(this@MainActivity, key, i); paint(); refreshService() }
+            }
+            btns += b
+            row.addView(b)
+        }
+        paint()
+        hs.addView(row)
+        c.addView(hs)
+    }
+
+    private fun colorRow(c: LinearLayout, label: String, key: String, def: Int) {
+        val cur = Prefs.int(this, key, def)
+        val tv = TextView(this).apply { setPadding(0, dp(12), 0, dp(4)) }
+        fun setLabel(v: Int) { tv.text = String.format("%s: #%06X", label, v and 0xFFFFFF) }
+        setLabel(cur)
+        c.addView(tv)
+        val hs = HorizontalScrollView(this)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (col in palette) {
+            val dot = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(col); setStroke(dp(1), 0x66888888)
+                }
+                setOnClickListener { Prefs.setInt(this@MainActivity, key, col); setLabel(col); refreshService() }
+            }
+            row.addView(dot, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(8) })
+        }
+        hs.addView(row)
+        c.addView(hs)
+        val hex = EditText(this).apply { hint = "#RRGGBB atau #AARRGGBB"; setSingleLine(true) }
+        val ok = Button(this).apply {
+            text = "Pakai"
+            setOnClickListener {
+                try {
+                    val v = Color.parseColor(hex.text.toString().trim())
+                    Prefs.setInt(this@MainActivity, key, v)
+                    setLabel(v)
+                    refreshService()
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Format warna salah", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val hr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hr.addView(hex, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        hr.addView(ok)
+        c.addView(hr)
+    }
 
     private fun testCard(withReply: Boolean) {
         val cb = IslandBus.onNotif
